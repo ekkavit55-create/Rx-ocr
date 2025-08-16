@@ -1,0 +1,316 @@
+<!doctype html>
+<html lang="th">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>OCR ใบสั่งยา (Tesseract v5) + ประกาศเรียกชื่อ</title>
+<style>
+  :root { font-family: system-ui, -apple-system, Segoe UI, Roboto, sans-serif; }
+  html, body { margin:0; background:#f6f7f9; }
+  header, footer { background:#fff; padding:12px 16px; box-shadow: 0 1px 6px rgba(0,0,0,.06); }
+  main { padding:16px; display:grid; gap:12px; }
+  .card { background:#fff; border:1px solid #e5e7eb; border-radius:12px; padding:12px; }
+  .row { display:flex; gap:8px; flex-wrap:wrap; align-items:center; }
+  .grid2 { display:grid; grid-template-columns: repeat(auto-fit, minmax(220px,1fr)); gap:8px; }
+  input[type="text"], input[type="number"], select, button, textarea { font-size:16px; padding:10px 12px; }
+  button { border-radius:10px; border:1px solid #ddd; background:#fff; box-shadow:0 1px 6px rgba(0,0,0,.05); cursor:pointer; }
+  button:active { transform:scale(.98); }
+  textarea { width:100%; min-height:140px; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size:14px; }
+  label { font-size:14px; color:#444; }
+  .hint { font-size:13px; color:#666; }
+  progress { width:100%; height:14px; }
+  .pill { background:#eef2ff; border:1px solid #c7d2fe; padding:8px 10px; border-radius:999px; font-size:13px; }
+</style>
+</head>
+<body>
+<header><strong>OCR ใบสั่งยา → เรียกชื่อผู้ป่วยออกลำโพง (ทำงานในเครื่อง)</strong></header>
+
+<main>
+  <!-- 1) เลือกภาพ + OCR -->
+  <section class="card">
+    <div class="row">
+      <input id="file" type="file" accept="image/*" capture="environment">
+      <button id="btnOcr">สแกน OCR</button>
+      <div id="status" class="hint"></div>
+    </div>
+    <progress id="prog" max="1" value="0" hidden></progress>
+    <div class="hint">ทิป: ถ่ายให้สว่าง/ชัด จัดกระดาษให้ตรง ตัวอักษรไทยใหญ่พอ</div>
+  </section>
+
+  <!-- 2) ผล OCR -->
+  <section class="card">
+    <label>ข้อความที่ OCR ได้</label>
+    <textarea id="ocrOut" placeholder="ผลลัพธ์ OCR จะแสดงที่นี่"></textarea>
+  </section>
+
+  <!-- 3) ตั้งค่าการประกาศ -->
+  <section class="card">
+    <div class="grid2">
+      <div>
+        <label>ชื่อ–นามสกุล (แก้ได้):</label>
+        <input id="fullname" type="text" placeholder="เช่น เอกวิทย์ ใคร่นุ่นกา" style="width:100%">
+      </div>
+      <div>
+        <label>ช่องรับยา:</label>
+        <input id="channel" type="number" min="1" value="1" style="width:120px">
+      </div>
+      <div>
+        <label>คำลงท้าย:</label>
+        <select id="polite">
+          <option value="auto">เดาอัตโนมัติ (ครับ/ค่ะ)</option>
+          <option value="ครับ">ครับ</option>
+          <option value="ค่ะ">ค่ะ</option>
+          <option value="">ไม่ใส่</option>
+        </select>
+      </div>
+      <div>
+        <label>เสียงพูด:</label>
+        <select id="voiceSel"></select>
+      </div>
+      <div>
+        <label>ความเร็ว</label>
+        <input id="rate" type="range" min="0.7" max="1.3" step="0.05" value="1">
+      </div>
+      <div>
+        <label>ดัง</label>
+        <input id="vol" type="range" min="0.2" max="1" step="0.05" value="1">
+      </div>
+    </div>
+    <div class="row" style="margin-top:8px">
+      <button id="btnAnn">พูดตัวอย่าง</button>
+      <button id="btnCopy">คัดลอกประโยค</button>
+      <span id="preview" class="pill"></span>
+    </div>
+  </section>
+
+  <!-- 4) คิวประกาศหลายคน -->
+  <section class="card">
+    <div class="row"><strong>คิวประกาศ (ตัวเลือก):</strong> <span class="hint">วางชื่อและช่อง คนละบรรทัด เช่น <code>เอกวิทย์ ใคร่นุ่นกา,1</code></span></div>
+    <textarea id="queueIn" placeholder="ตัวอย่าง:
+เอกวิทย์ ใคร่นุ่นกา,1
+สมชาย ใจดี,2"></textarea>
+    <div class="row">
+      <button id="btnStartQueue">เริ่มประกาศตามคิว</button>
+      <button id="btnStopQueue">หยุด</button>
+      <span id="qStatus" class="hint"></span>
+    </div>
+  </section>
+</main>
+
+<footer class="hint">ทำงานในเครื่อง (ไม่อัปโหลดรูป) ยกเว้นโหลดโมเดล OCR ครั้งแรกจาก CDN.</footer>
+
+<!-- ✅ ใช้ Tesseract.js v5 -->
+<script src="https://unpkg.com/tesseract.js@5/dist/tesseract.min.js"></script>
+<script>
+/* -------- เสียงพูด (Web Speech API) -------- */
+const synth = window.speechSynthesis;
+const voiceSel = document.getElementById('voiceSel');
+const rate = document.getElementById('rate');
+const vol = document.getElementById('vol');
+const politeSel = document.getElementById('polite');
+let voices = [];
+
+function loadVoices(){
+  voices = synth.getVoices();
+  const th = voices.filter(v => (v.lang||'').toLowerCase().startsWith('th'));
+  const list = th.length ? th : voices;
+  voiceSel.innerHTML = '';
+  list.forEach(v=>{
+    const opt = document.createElement('option');
+    opt.value = v.name;
+    opt.textContent = `${v.name} (${v.lang})`;
+    voiceSel.appendChild(opt);
+  });
+  const def = list.find(v => (v.lang||'').toLowerCase().startsWith('th'));
+  if (def) voiceSel.value = def.name;
+}
+loadVoices();
+if (typeof speechSynthesis !== 'undefined' && speechSynthesis.onvoiceschanged !== undefined) {
+  speechSynthesis.onvoiceschanged = loadVoices;
+}
+
+function speak(text){
+  if (!text) return;
+  if (synth.speaking) synth.cancel();
+  const u = new SpeechSynthesisUtterance(text);
+  const chosen = voices.find(v => v.name === voiceSel.value) || voices[0];
+  if (chosen){ u.voice = chosen; u.lang = chosen.lang; } else { u.lang = 'th-TH'; }
+  u.rate = parseFloat(rate.value);
+  u.volume = parseFloat(vol.value);
+  synth.speak(u);
+}
+
+/* -------- ฟอร์แมตประโยค + เดา ครับ/ค่ะ -------- */
+function guessPoliteWord(name){
+  const n = (name||'').trim();
+  if (/^(นาง|น\.ส\.|น.ส\.|เด็กหญิง|คุณแม่)/.test(n)) return 'ค่ะ';
+  if (/^(นาย|เด็กชาย|คุณพ่อ)/.test(n)) return 'ครับ';
+  return 'ครับ';
+}
+function buildPhrase(name, channel, politeMode='auto'){
+  const nm = (name||'').trim().replace(/\s+/g,' ');
+  const ch = String(channel||'').trim();
+  let polite = politeMode === 'auto' ? guessPoliteWord(nm) : politeMode;
+  if (!nm) return 'ขออภัย ไม่ทราบชื่อผู้ป่วย';
+  const tail = polite ? ' ' + polite : '';
+  return ch ? `คุณ ${nm} เชิญรับยา ช่อง หมายเลข ${ch}${tail}`
+            : `คุณ ${nm} เชิญรับยาที่ช่องบริการ${tail}`;
+}
+
+/* -------- OCR (Tesseract v5) -------- */
+const fileInput = document.getElementById('file');
+const btnOcr = document.getElementById('btnOcr');
+const statusEl = document.getElementById('status');
+const prog = document.getElementById('prog');
+const ocrOut = document.getElementById('ocrOut');
+const fullname = document.getElementById('fullname');
+const channel = document.getElementById('channel');
+const preview = document.getElementById('preview');
+
+function updatePreview(){
+  preview.textContent = buildPhrase(fullname.value, channel.value, politeSel.value);
+}
+fullname.addEventListener('input', updatePreview);
+channel.addEventListener('input', updatePreview);
+politeSel.addEventListener('change', updatePreview);
+updatePreview();
+
+async function doOCR(){
+  const f = fileInput.files && fileInput.files[0];
+  if (!f){ alert('เลือกภาพใบสั่งยาก่อน'); return; }
+
+  statusEl.textContent = 'กำลังโหลดโมเดลภาษา… (ครั้งแรกอาจช้า)';
+  prog.hidden = false; prog.value = 0;
+
+  const worker = await Tesseract.createWorker('tha+eng', 1, {
+    logger: m => {
+      if (m.status === 'recognizing text' && m.progress != null) {
+        statusEl.textContent = `กำลังรู้จำข้อความ… ${(m.progress*100).toFixed(0)}%`;
+        prog.value = m.progress;
+      } else if (m.status) {
+        statusEl.textContent = m.status;
+      }
+    }
+  });
+
+  try {
+    const imgURL = URL.createObjectURL(f);
+    const { data } = await worker.recognize(imgURL);
+    const text = (data?.text || '').trim();
+    ocrOut.value = text;
+    statusEl.textContent = text ? 'เสร็จแล้ว' : 'ไม่พบข้อความ';
+    prog.hidden = true;
+
+    const name = guessThaiFullname(text);
+    if (name) fullname.value = name;
+    updatePreview();
+  } catch (e) {
+    statusEl.textContent = 'เกิดข้อผิดพลาด';
+    prog.hidden = true;
+    console.error(e);
+    alert('OCR ผิดพลาด: ' + e.message);
+  } finally {
+    await worker.terminate();
+  }
+}
+
+/* -------- เดาชื่อ-นามสกุลจากข้อความ -------- */
+function guessThaiFullname(text){
+  if (!text) return '';
+  const cleanedText = text.replace(/\u200b/g,'');
+  const lines = cleanedText.split(/\r?\n/).map(s=>s.trim()).filter(Boolean);
+
+  // A) มีคำว่า "ชื่อ"
+  let candLine = lines.find(l => /ชื่อ/.test(l));
+  if (candLine){
+    const after = candLine.split(/ชื่อ[-–—:]?\s*/).pop();
+    const tokens = after.split(/\s+/).filter(Boolean);
+    const cleaned = tokens.map(t=>t.replace(/[^\u0E00-\u0E7F\-\.]/g,'')).filter(Boolean);
+    const honorifics = /^(นาย|นาง|น\.ส\.|น.ส\.|เด็กชาย|เด็กหญิง|คุณ|นพ\.|พญ\.)$/;
+    const filtered = cleaned.filter(t => !honorifics.test(t));
+    if (filtered.length >= 2) return (filtered[0] + ' ' + filtered[1]).trim();
+    if (cleaned.length >= 2) return (cleaned[0] + ' ' + cleaned[1]).trim();
+  }
+
+  // B) บรรทัดที่เป็น "คำไทย ช่องว่าง คำไทย"
+  for (const l of lines){
+    if ((/^[\u0E00-\u0E7F\.]+(\s+)[\u0E00-\u0E7F\-.]+$/).test(l) && l.length >= 6){
+      let nm = l.replace(/\s+/,' ').trim();
+      nm = nm.replace(/^(นาย|นาง|น\.ส\.|น.ส\.|เด็กชาย|เด็กหญิง|คุณ)\s+/,'').trim();
+      return nm;
+    }
+  }
+
+  // C) token ไทย 2 ตัวติดกัน
+  const toks = cleanedText.replace(/[^\u0E00-\u0E7F\s\.]/g,' ').split(/\s+/).filter(t=>t.length>=2);
+  for (let i=0; i<toks.length-1; i++){
+    const a=toks[i], b=toks[i+1];
+    if (/^[\u0E00-\u0E7F\.]+$/.test(a) && /^[\u0E00-\u0E7F\-.]+$/.test(b)) {
+      let nm = `${a} ${b}`.replace(/^(นาย|นาง|น\.ส\.|น.ส\.|เด็กชาย|เด็กหญิง|คุณ)\s+/,'').trim();
+      return nm;
+    }
+  }
+  return '';
+}
+
+/* -------- ผูกปุ่ม -------- */
+document.getElementById('btnOcr').addEventListener('click', doOCR);
+document.getElementById('btnAnn').addEventListener('click', ()=>{
+  const phrase = buildPhrase(fullname.value, channel.value, politeSel.value);
+  speak(phrase);
+});
+document.getElementById('btnCopy').addEventListener('click', async ()=>{
+  const phrase = buildPhrase(fullname.value, channel.value, politeSel.value);
+  try { await navigator.clipboard.writeText(phrase); document.getElementById('preview').textContent = phrase; }
+  catch(e){ alert(phrase); }
+});
+
+/* -------- คิวประกาศหลายคน -------- */
+const queueIn = document.getElementById('queueIn');
+const btnStartQueue = document.getElementById('btnStartQueue');
+const btnStopQueue = document.getElementById('btnStopQueue');
+const qStatus = document.getElementById('qStatus');
+let stopQueue = false;
+
+btnStartQueue.addEventListener('click', async ()=>{
+  stopQueue = false;
+  const rows = queueIn.value.split(/\r?\n/).map(s=>s.trim()).filter(Boolean);
+  if (!rows.length) { qStatus.textContent = 'ไม่มีรายการ'; return; }
+  qStatus.textContent = 'กำลังประกาศ...';
+  for (const r of rows){
+    if (stopQueue) break;
+    const m = r.match(/^(.+?)[,|，]\s*(\d+)$/);
+    let nm = '', ch = '';
+    if (m){ nm = m[1]; ch = m[2]; }
+    else { nm = r; ch = channel.value; }
+    const phrase = buildPhrase(nm, ch, politeSel.value);
+    speak(phrase);
+    await waitSpeakingDone();
+    await sleep(500);
+  }
+  qStatus.textContent = stopQueue ? 'หยุดแล้ว' : 'เสร็จแล้ว';
+});
+btnStopQueue.addEventListener('click', ()=>{ stopQueue = true; });
+
+function sleep(ms){ return new Promise(res=>setTimeout(res, ms)); }
+function waitSpeakingDone(){
+  return new Promise(res=>{
+    const chk = setInterval(()=>{
+      if (!synth.speaking){ clearInterval(chk); res(); }
+    }, 120);
+  });
+}
+
+/* -------- กันจอดับ (ถ้ารองรับ) -------- */
+let wakeLock;
+async function requestWakeLock(){
+  try { if ('wakeLock' in navigator) wakeLock = await navigator.wakeLock.request('screen'); }
+  catch(e){ /* ignore */ }
+}
+document.addEventListener('visibilitychange', ()=>{
+  if (document.visibilityState === 'visible' && wakeLock && wakeLock.released) requestWakeLock();
+});
+requestWakeLock();
+</script>
+</body>
+</html>
